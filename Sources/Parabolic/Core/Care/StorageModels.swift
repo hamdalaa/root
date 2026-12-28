@@ -60,12 +60,46 @@ struct StorageListing: Sendable, Equatable {
     static func make(folder: URL, items: [StorageItem], unreadable: Int = 0, unreadableSamples: [String] = [],
                      skippedVolumes: Int = 0, selfBytes: Int64 = 0, keep: Int = StorageListing.keep,
                      isComplete: Bool) -> StorageListing {
-        let sorted = items.sorted(by: StorageListing.order)
-        let kept = Array(sorted.prefix(keep))
-        let rest = sorted.dropFirst(keep)
-        return StorageListing(folder: folder, items: kept,
-                              otherBytes: rest.reduce(0) { $0 + $1.bytes },
-                              otherCount: rest.reduce(0) { $0 + max(1, $1.fileCount) },
+        var kept: [StorageItem] = []
+        var otherBytes: Int64 = 0
+        var otherCount = 0
+
+        func fold(_ item: StorageItem) {
+            otherBytes += item.bytes
+            otherCount += max(1, item.fileCount)
+        }
+
+        if keep == 0 {
+            for item in items { fold(item) }
+        } else if keep < items.count, zip(items.dropFirst(), items).allSatisfy({ order($0, $1) }) {
+            // A strictly reversed run needs no sorting. Equal names must retain their input order.
+            kept = Array(items.suffix(keep).reversed())
+            for item in items.dropLast(keep) { fold(item) }
+        } else {
+            // The scanner also requests Int.max to get an untruncated initial listing.
+            let batch = keep > items.count / 2 ? items.count : 2 * keep
+            kept = Array(items.prefix(batch))
+
+            func trim() {
+                kept.sort(by: order)
+                for item in kept.dropFirst(keep) { fold(item) }
+                kept = Array(kept.prefix(keep))
+            }
+
+            trim()
+            // The first keep rows remain sorted as new candidates accumulate.
+            // A tie at the cutoff loses to the earlier row, just as in a stable sort.
+            for item in items.dropFirst(batch) {
+                guard order(item, kept[keep - 1]) else {
+                    fold(item)
+                    continue
+                }
+                kept.append(item)
+                if kept.count == batch { trim() }
+            }
+            if kept.count > keep { trim() }
+        }
+        return StorageListing(folder: folder, items: kept, otherBytes: otherBytes, otherCount: otherCount,
                               unreadable: unreadable, unreadableSamples: unreadableSamples,
                               skippedVolumes: skippedVolumes, isComplete: isComplete, selfBytes: selfBytes)
     }
